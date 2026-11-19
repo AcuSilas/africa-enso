@@ -8,7 +8,7 @@ This analysis puts three layers side by side for every second-level administrati
 
 The aim is to show where El Niño is expected to shift rainfall and temperature in places that already carry a high malaria burden. Those districts can then be flagged for closer monitoring, preparedness or response planning.
 
-Everything runs from a single, self-contained script, `africa_enso_vs_pfpr_adm2.R`. 
+Everything runs from a single, self-contained script, `africa_enso_vs_pfpr_adm2.R`.
 
 ## Why forecast anomalies and not "El Niño intensity"
 
@@ -245,3 +245,57 @@ For the headline El Niño outlook (alert status and the probabilities of El Niñ
 - **Boundaries:** geoBoundaries (Runfola et al., 2020, *PLoS ONE*), CGAZ composite of the gbOpen release, with international borders from the US Department of State's Large Scale International Boundaries. Licences of the underlying data vary by country, and each country's licence is recorded in the geoBoundaries metadata.
 - **Population:** WorldPop, under its stated licence.
 - **Temperature thresholds:** Mordecai, E. A. et al. (2013). Optimal temperature for malaria transmission is dramatically lower than previously predicted. *Ecology Letters*, 16(1), 22–30.
+
+
+Extending from `00_africa_enso_vs_pfpr_adm2.R`. No routine (DHIS2) data are needed:
+the effect of El Niño is estimated from observed parasite prevalence in
+public surveys, converted to clinical cases with MAP's own
+prevalence-incidence surface, and pushed through the C3S forecast. Every
+script sources `R/00_setup.R`, calls functions with `pkg::fun()`, and writes
+to `outputs/enso_burden/`.
+
+| Script | Does | Main outputs |
+|---|---|---|
+| `01_teleconnection.R` | CHIRPS 1981-2025 vs CPC RONI: rainfall change (SD per 1 °C RONI) per district and calendar month, smoothed over months and neighbours | `tele_africa.csv`, `map_teleconnection.png` |
+| `02_forecast_hazard.R` | Per-centre C3S anomalies scaled by each district's 1993-2016 SD; centre agreement; confidence | `hazard_africa.csv`, `map_forecast_hazard.png` |
+| `03a_dhs_surveys.R` | DHS Program API (rdhs): every Sub-Saharan DHS/MIS with malaria microscopy or RDT; children tested and positive per cluster with GPS and interview month | `data/dhs_clusters.csv`, `dhs_surveys.csv` |
+| `03b_survey_effect.R` | MAP open Pf surveys plus DHS/MIS clusters (MAP's copies dropped): Poisson model of positives, wet and dry lags, placebo leads, effect by PfPR class and by source | `response_function.csv`, `response_by_class.csv`, `diagnostics.csv`, `response_cumulative.png` |
+| `04_project_burden.R` | MAP incidence gives baseline cases and the prevalence-to-cases elasticity; 9 centres x 200 draws give excess cases Nov-Jul with 80% intervals | `elasticity.csv`, `projection_units.csv`, `projection_country.csv`, map |
+| `05_tiers_maps.R` | Surge response, Epidemic watch, Access protection, Drought window and rebound prep | `tiers.csv`, `tiers_by_country.csv`, `map_tiers.png` |
+| `06_hindcast.R` | Leave-one-El Niño-out on held-out surveys: predicted vs observed prevalence change per district | `hindcast_metrics.csv`, `hindcast.png` |
+
+## Inputs
+
+Everything downloads on the first run, or is already written by
+`africa_enso_vs_pfpr_adm2.R`: CHIRPS (~540 monthly files, ~3 MB each), CPC
+RONI, MAP open survey points (`malariaAtlas::getPR`), MAP Pf incidence for
+the same release as your PfPR (`malariaAtlas::getRaster`), your C3S files,
+boundaries, PfPR raster and WorldPop mosaic.
+
+DHS/MIS (03a) needs a free DHS Program account:
+
+1. Register at the DHS Program and request a project covering the survey datasets and GPS datasets of the Sub-Saharan countries (state the El Niño and malaria analysis).
+2. Add `DHS_EMAIL=...` and `DHS_PROJECT=...` (project name exactly as approved) to `.Renviron`.
+3. Run `source("R/03a_dhs_surveys.R")` once interactively from the project root: rdhs asks for your password and writes `rdhs.json`. Later runs, including `Rscript`, reuse it.
+
+Without credentials 03a skips and 03b uses MAP's open points only. Surveys your project isn't approved for are skipped. Microscopy is used where it was done, otherwise RDT; clusters without coordinates are dropped; Ethiopian-calendar dates are shifted.
+
+`data/`, `rdhs.json` and the survey panel are in `.gitignore`: DHS data may not be redistributed, and GPS points stay restricted even though they are displaced.
+
+Optional: `data/baseline_cases.csv` (`unit_id, annual_cases`) overrides the MAP baseline.
+
+Two validation tables are built by hand (see the analysis plan): WHO World
+Malaria Report confirmed cases by country and year, and declared malaria
+outbreaks by country or province for 2015-16 and 2023-24.
+
+## Run
+
+```r
+Rscript R/run_all.R              # 01 to 06 on real data
+Rscript tests/test_synthetic.R   # simulate, run, check (about 30 s)
+```
+
+Packages: cli, here, sf, terra, exactextractr, dplyr, tidyr, readr, ggplot2,
+fixest, malariaAtlas, rdhs, matrixStats, tibble.
+
+

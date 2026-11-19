@@ -51,3 +51,13 @@ rsconnect/
 
 # Restrict Report pushes
 report
+
+.vscode
+
+# DHS Program data are licensed: never commit credentials, downloads,
+# cluster-level extracts (GPS) or tables built from them
+rdhs.json
+data/
+outputs/enso_burden/tables/surveys_panel.csv
+outputs/enso_burden/observations/
+outputs/test/
