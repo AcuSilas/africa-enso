@@ -59,5 +59,30 @@ report
 rdhs.json
 data/
 outputs/enso_burden/tables/surveys_panel.csv
+outputs/enso_burden/tables/
 outputs/enso_burden/observations/
 outputs/test/
+
+# Presentation
+presentation/
+
+# specific outputs in enso_burden
+outputs/enso_burden/climate/
+
+# figures: only the second deck's are kept. everything else under
+# figures/ is redrawn by the script that owns it
+outputs/enso_burden/figures/*
+!outputs/enso_burden/figures/deck_v2/
+
+# MAP annual surfaces cached by 20_enso_history.R: about 250 MB that
+# malariaAtlas re-downloads on demand. pfpr_africa_2025.tif was
+# committed earlier and stays tracked, because an ignore rule does not
+# untrack a file git already follows
+outputs/enso_pfpr/pfpr/
+outputs/enso_pfpr/itn_use/
+
+# CDS queue state that 08a_c3s_lead1.R writes while jobs are pending
+outputs/enso_pfpr/c3s/pending_jobs_*.csv
+
+# python bytecode
+__pycache__/
