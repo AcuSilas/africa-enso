@@ -264,6 +264,129 @@ to `outputs/enso_burden/`.
 | `05_tiers_maps.R` | Surge response, Epidemic watch, Access protection, Drought window and rebound prep | `tiers.csv`, `tiers_by_country.csv`, `map_tiers.png` |
 | `06_hindcast.R` | Leave-one-El Niño-out on held-out surveys: predicted vs observed prevalence change per district | `hindcast_metrics.csv`, `hindcast.png` |
 
+### Added after the first hindcast failed (07 to 16)
+
+`06` scored the chain in the table above on held-out El Niños and it did
+not beat predicting no change. The scripts below were written in response.
+They write their own files and change nothing that `01` to `06` produce, so
+the two versions sit side by side and can be compared.
+
+| Script | Does | Main outputs |
+|---|---|---|
+| `07_entomology.R` | Population-weighted temperature normals plus the forecast anomaly, read against published thermal limits for *An. gambiae* and the invasive *An. stephensi*; the vector group recorded near each district | `entomology_units.csv`, `fig_thermal_curves.png`, `map_thermal_suitability.png` |
+| `08a_c3s_lead1.R` | Requests the lead-1 (initialisation month) rainfall forecast the main download skips, so the first outcome month is not given a zero shock at every lag | `c3s/*_l1.nc` |
+| `08_indices_skill.R` | Rainfall regressed on RONI, the Dipole Mode Index and South Atlantic SST together; leave-one-year-out and leave-one-event-out skill per district, and the same at 2.5° and seasonal scale | `tele_multi_africa.csv`, `skill_africa.csv`, `fig_skill_by_scale.png` |
+| `09_hazard_monthly.R` | Each forecast month kept separate; a coarse-to-fine correction so a 1° anomaly is not spread evenly over a district; variance calibration by measured skill; tercile probabilities; lag-weighted shock; how much of the district's rainy season the window covers | `hazard_monthly_africa.csv`, `hazard_v2_africa.csv`, `map_hazard_monthly.png`, `map_hazard_peak.png`, `map_window_coverage.png` |
+| `10_rain_metrics.R` | CHIRPS dekads: wet dekads, wettest dekad, concentration, and whether El Niño shifts rainfall towards intensity or frequency | `rain_dekad_units.csv`, `map_intensity_response.png` |
+| `11_process_model.R` | Transmission potential from laboratory temperature relationships times a rainfall-fed water store, under two temperature formulations that disagree | `process_season.csv`, `map_process_change.png` |
+| `12_response_upgrades.R` | The survey response refitted: splines in shock and lag, country effects shrunk by their own precision rather than given the pooled effect with inflated variance, effect modification, matched event-study | `response_curve.csv`, `response_pooled.csv`, `response_modifiers.csv` |
+| `13_context_layers.R` | Net use, indoor spraying, effective treatment, the share of people living at urban density, and how much of the year a district has rain | `context_units.csv`, `map_context.png` |
+| `14_verification.R` | Five specifications scored on held-out events against a bar set beforehand; relative economic value by cost of acting; fractions skill score by radius; conformal interval widths; what happened in past events | `gate.csv`, `value_curves.csv`, `fss_scales.csv`, `conformal.csv` |
+| `15_projection_v2.R` | The projection, with district and country estimates reconciled and intervals taken from held-out error. Case numbers go to the unverified columns unless `gate.csv` says a specification earned them | `projection_v2_units.csv`, `projection_v2_country.csv` |
+| `16_tiers_v2.R` | Tiers on the largest forecast month rather than the season mean, a tier for districts whose rainy season is outside the window, and one for urban districts where *An. stephensi* is established | `tiers_v2.csv`, `tiers_v2_by_country.csv`, `map_tiers_v2.png`, `fig_tier_evidence.png`, `fig_rain_temp_quadrant.png` |
+
+Known gaps, all of them data rather than method: the dynamical forecast's
+own anomaly correlation needs the C3S hindcast archive, and until it is
+downloaded `09` calibrates on a documented placeholder; rain days and dry
+spells need the daily CHIRPS archive rather than dekads; and the response
+still rests on prevalence surveys, which is the constraint `14` keeps
+measuring.
+
+### The second deck (18 to 22)
+
+The first eighteen slides of the presentation were rebuilt. `18` to `22`
+read what `01` to `17` wrote, re-cut it, and write to
+`outputs/enso_burden/figures/deck_v2/`. Every figure of the first deck is
+left where it was.
+
+What changed, and why:
+
+- **Zero is on every anomaly scale.** The first deck's rainfall maps broke
+  at -0.2 and +0.2 mm/day and left the class between them unlabelled, so
+  the point at which the sign changes was invisible. Splitting that class
+  at zero puts the turning point on the colour bar. The two classes either
+  side of zero are pulled most of the way back to white, so a district a
+  tenth of a millimetre from normal still does not read as a signal.
+- **Numbers in place of words.** District maps said "Much drier" to "Much
+  wetter". They now carry the same numeric classes as the mm/day map
+  beside them.
+- **The median of the window, not its largest month.** The largest month
+  is the loudest month, not the typical one. Every count in the second
+  deck is built on the median of Nov 2026 to Mar 2027, with the
+  largest-month figure shown beside it for comparison. The median is the
+  smaller of the two in 93% of districts: the count forecast at least
+  0.5 SD wetter falls from 643 districts to 186, and the people at risk
+  in that group from 102 million to 19 million. No other choice in the
+  deck moves the headline as much, which is why both are on the slide.
+  The 0.5 SD threshold was kept when the classification moved to the
+  median, so most of that fall is the stronger test rather than a change
+  in the forecast; the largest-month count is drawn behind each bar so
+  the looser reading is visible without the threshold having to carry it.
+- **The largest month is taken inside the window.** `09` searches every
+  lead it holds, which includes the October initialisation month, and for
+  1,541 districts October is the month it returns — outside the window
+  every title names. `18` recomputes the peak over Nov to Mar alone and
+  keeps `09`'s column beside it as `z_peak_any`. Without this the peak
+  and the median summarise different sets of months, and comparing them
+  compares windows rather than summaries.
+- **Millimetres in the population figures.** People were counted across
+  the anomaly measured in standard deviations of each district's own
+  normal. That is the right unit for deciding whether a district is
+  unusually wet and the wrong one for a bar chart of people, which has to
+  be readable without knowing the district.
+- **WHO subregions in place of countries.** The country ranking is
+  replaced by the subregions the *World malaria report* uses in Annex 3:
+  west Africa (17 countries), central Africa (10), the high-transmission
+  countries of east and southern Africa (11) and the low-transmission ones
+  (6). African countries in the WHO Eastern Mediterranean Region are shown
+  as their own group. The second panel is forecast drier, not forecast
+  hotter.
+
+  The membership is the **2024** edition's, and the slide cites it as
+  such. 2024 is the last edition to print the lists; the 2025 profiles
+  were restructured around key highlights and no longer restate which
+  countries are in each subregion, though they keep the same four. The
+  funding figures on the last slide are from the **2025** edition, so the
+  deck cites two editions for two different things and says which is
+  which.
+
+| Script | Does | Main outputs |
+|---|---|---|
+| `00_setup_v2.R` | The scales with a zero break, the WHO subregion lookup, the El Nino strength classes. Overwrites nothing from `00_setup.R` | sourced, not run |
+| `18_deck_v2_maps.R` | The forecast maps re-cut: mm/day and degrees with zero on the bar, the district anomaly as largest month beside median, the median against both years of the transmission band and the population, and the five months with the spread across districts | `hazard_median_v2.csv`, `map_rain_anom_zero.png`, `map_temp_anom_zero.png`, `map_rain_district_peak_median.png`, `map_rain_bands_pop.png`, `map_rain_monthly_range.png` |
+| `19_deck_v2_bars.R` | People across the anomaly in mm/day and degrees with zero a class boundary; the same people counted under the largest month and under the median, in both El Nino years; people at risk by WHO subregion, forecast wetter and forecast drier | `anomaly_mm_units_v2.csv`, `at_risk_subregion_v2.csv`, `fig_pop_by_band_mm.png`, `fig_pop_peak_median.png`, `fig_at_risk_subregion.png` |
+| `20_enso_history.R` | Every El Nino season since 1993 from the CPC index; MAP's modelled PfPR and net use for every year of the release, on a fixed district set and a fixed population grid; MAP survey points for the 1990s; the El Nino year effect on each series and a prediction for 2026-27 | `enso_seasons_v2.csv`, `pfpr_year_region.csv`, `itn_year_region.csv`, `enso_effect_v2.csv`, `enso_prediction_v2.csv`, `fig_enso_pfpr_history.png`, `fig_enso_itn_use.png` |
+| `21_funding.R` | Published malaria funding by WHO subregion against the people this forecast puts at risk, and the global envelope for 2026-28 | `funding_subregion_v2.csv`, `fig_funding_subregion.png` |
+| `22_scatter_v2.R` | Prevalence across the forecast anomaly, rebuilt: bins holding equal population in place of fixed-width ones, and a cluster bootstrap over 1-degree forecast cells in place of the pixel interquartile range | `scatter_bins_v2.csv`, `scatter_rain_v2.png`, `scatter_temp_v2.png`, `fig_scatter_variants_rain.png`, `fig_scatter_variants_temp.png` |
+
+`20` downloads about fifty annual MAP surfaces on its first run and caches
+every year it has summarised, so a second run fetches only what is
+missing. Allow a couple of hours the first time.
+
+The deck itself is assembled from the first one, which supplies the
+master, the layouts and the eight slides of narrative that open it:
+
+```
+python scripts/build_deck_v2.py      # writes presentation/... v2.pptx
+python scripts/preview_deck.py "presentation/<deck>.pptx" <out_dir>
+```
+
+`preview_deck.py` renders a rough preview without opening PowerPoint and
+reports any text that overflows its placeholder or any shape that falls
+off the slide.
+
+Two things the second deck quotes cannot come from this repository, and
+are typed into `21_funding.R` with their source beside them: the subregion
+funding totals (*World malaria report 2025*, Annex 3) and the global
+envelope (*World malaria report 2025* Chapter 4; the Global Fund's Grant
+Cycle 8 allocation paper of 25 March 2026; its eighth replenishment; and
+KFF on the President's Malaria Initiative for FY2026). The 2024 subregion
+totals exclude United States country-level allocations, because PMI's
+Malaria Operational Plans were not published for 2024 and US$ 813 million
+of bilateral funding could not be assigned to a country. Part of every
+fall those totals show is therefore money that exists but cannot be
+placed, and the figure says so.
+
 ## Inputs
 
 Everything downloads on the first run, or is already written by
