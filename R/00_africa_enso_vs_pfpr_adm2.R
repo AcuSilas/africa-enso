@@ -1120,6 +1120,193 @@ if (!is.null(temp)) {
 }
 
 ## ---------------------------------------------------------------------------##
+# Pixel-level scatter: forecast anomaly vs PfPR --------------------------------
+## ---------------------------------------------------------------------------##
+
+cli::cli_h2("Pixel-level forecast anomaly vs PfPR")
+
+# every 5 km PfPR pixel with transmission gets the season-mean forecast
+# anomaly at its location (bilinear from the 1 degree forecast grid), and
+# its WorldPop population. the plots show how today's prevalence, and the
+# people living with it, are spread across the coming anomalies. they are
+# cross-sectional: they do not show prevalence responding to the anomalies
+
+# AHADI palette: light grey to navy for people, golden for the median line
+ahadi_people <- c("#AADEE9", "#5EAADD", "#628DA5", "#0F2333")
+
+ahadi_line <- "#FFC225"
+
+# population-weighted quantiles
+weighted_quantile <- function(x, w, probs) {
+  o <- order(x)
+
+  cum_w <- cumsum(w[o]) / sum(w)
+
+  x[o][vapply(probs, function(p) which(cum_w >= p)[1], integer(1))]
+}
+
+pixel_table <- function(mme) {
+  anom <- terra::app(mme, mean) |>
+    terra::resample(pfpr[[1]], method = "bilinear")
+
+  data.frame(
+    pfpr = terra::values(pfpr[[1]], mat = FALSE),
+    pop = terra::values(pop, mat = FALSE),
+    anom = terra::values(anom, mat = FALSE)
+  ) |>
+    dplyr::filter(
+      !is.na(pfpr), pfpr > 0,
+      !is.na(anom),
+      !is.na(pop), pop > 0
+    ) |>
+    dplyr::mutate(pfpr = 100 * pfpr)
+}
+
+anomaly_scatter <- function(mme, x_title, title, file, x_step) {
+  px <- pixel_table(mme)
+
+  # drop the outermost 0.5% of people on each side so a few extreme pixels
+  # don't stretch the axis
+  keep <- weighted_quantile(px$anom, px$pop, c(0.005, 0.995))
+
+  px <- dplyr::filter(px, anom >= keep[1], anom <= keep[2])
+
+  rho <- stats::cor(px$anom, px$pfpr, method = "spearman")
+
+  # population-weighted median and interquartile range of PfPR per anomaly
+  # bin; bins holding under 0.2% of people are too thin to summarise
+  bins <- px |>
+    dplyr::mutate(bin = floor(anom / x_step)) |>
+    dplyr::group_by(bin) |>
+    dplyr::summarise(
+      anom = stats::weighted.mean(anom, pop),
+      people = sum(pop),
+      p25 = weighted_quantile(pfpr, pop, 0.25),
+      p50 = weighted_quantile(pfpr, pop, 0.50),
+      p75 = weighted_quantile(pfpr, pop, 0.75),
+      .groups = "drop"
+    ) |>
+    dplyr::filter(people >= 0.002 * sum(px$pop))
+
+  # people per tile of anomaly x PfPR (summed here: geom_bin_2d drops
+  # weights)
+  x_width <- diff(range(px$anom)) / 70
+
+  y_width <- max(px$pfpr) / 60
+
+  tiles <- px |>
+    dplyr::mutate(
+      x = (floor(anom / x_width) + 0.5) * x_width,
+      y = (floor(pfpr / y_width) + 0.5) * y_width
+    ) |>
+    dplyr::group_by(x, y) |>
+    dplyr::summarise(people = sum(pop) / 1e3, .groups = "drop")
+
+  # colour range from the 5th to 99th percentile of tiles, so the many
+  # sparsely populated tiles don't push everything to one end
+  fill_range <- stats::quantile(tiles$people, c(0.05, 0.99))
+
+  p <- ggplot2::ggplot() +
+    ggplot2::geom_tile(
+      data = tiles,
+      ggplot2::aes(x, y, fill = people),
+      width = x_width,
+      height = y_width
+    ) +
+    # zero (normal) is marked only when the data straddle it
+    ggplot2::geom_vline(
+      xintercept = if (min(px$anom) < 0 && max(px$anom) > 0) 0 else NULL,
+      linetype = "dashed",
+      colour = "#5B5E67"
+    ) +
+    ggplot2::geom_ribbon(
+      data = bins,
+      ggplot2::aes(x = anom, ymin = p25, ymax = p75),
+      inherit.aes = FALSE,
+      fill = ahadi_line,
+      alpha = 0.3
+    ) +
+    ggplot2::geom_line(
+      data = bins,
+      ggplot2::aes(anom, p50),
+      colour = "#0F2333",
+      linewidth = 1.8
+    ) +
+    ggplot2::geom_line(
+      data = bins,
+      ggplot2::aes(anom, p50),
+      colour = ahadi_line,
+      linewidth = 1
+    ) +
+    ggplot2::scale_fill_gradientn(
+      colours = ahadi_people,
+      trans = "log10",
+      limits = fill_range,
+      oob = scales::squish,
+      breaks = scales::breaks_log(5),
+      labels = scales::label_number(big.mark = ",", drop0trailing = TRUE),
+      name = "People per tile (thousands)"
+    ) +
+    ggplot2::scale_y_continuous(limits = c(0, NA)) +
+    ggplot2::labs(
+      title = title,
+      subtitle = paste0(
+        "Line = population-weighted median PfPR, Spearman rho = ", sprintf("%.2f", rho)
+      ),
+      x = x_title,
+      y = paste0("PfPR 2-10, ", pfpr_year, " (%)")
+      # caption = paste(
+      #   "Cross-sectional: where current prevalence sits relative to the",
+      #   "forecast, not a response to it. C3S multi-system mean."
+      # )
+    ) +
+    ggplot2::theme_minimal(base_size = 11) +
+    ggplot2::theme(
+      legend.position = "bottom",
+      legend.key.width = ggplot2::unit(1.5, "cm"),
+      panel.grid.minor = ggplot2::element_blank(),
+      plot.title = ggplot2::element_text(face = "bold", colour = "#0F2333"),
+      plot.subtitle = ggplot2::element_text(colour = "#5B5E67", size = 9),
+      plot.caption = ggplot2::element_text(colour = "#5B5E67")
+    )
+
+  ggplot2::ggsave(
+    file.path(out_dir, file),
+    p,
+    width = 8,
+    height = 6,
+    dpi = 300,
+    bg = "white"
+  )
+
+  cli::cli_alert_success(
+    "Saved {.file {file}} ({nrow(px)} pixels, rho = {sprintf('%.2f', rho)})"
+  )
+
+  invisible(bins)
+}
+
+if (!is.null(temp)) {
+  anomaly_scatter(
+    temp$mme,
+    x_title = paste0(
+      "Forecast temperature anomaly, ", season_label, " (\u00b0C)"
+    ),
+    title = "Prevalence across the forecast temperature anomaly",
+    file = "scatter_temp_anom_vs_pfpr.png",
+    x_step = 0.1
+  )
+}
+
+anomaly_scatter(
+  rain$mme,
+  x_title = paste0("Forecast rainfall anomaly, ", season_label, " (mm/day)"),
+  title = "Prevalence across the forecast rainfall anomaly",
+  file = "scatter_rain_anom_vs_pfpr.png",
+  x_step = 0.1
+)
+
+## ---------------------------------------------------------------------------##
 # Finish -----------------------------------------------------------------------
 ## ---------------------------------------------------------------------------##
 

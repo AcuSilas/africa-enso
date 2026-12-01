@@ -75,8 +75,7 @@ cli::cli_h2("Tier map")
 units <- read_units(paths$units, "adm2_id")
 
 map_data <- units |>
-  sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
-  suppressWarnings() |>
+  simplify_for_map() |>
   dplyr::left_join(dplyr::select(tiers, unit_id, tier), by = "unit_id") |>
   dplyr::mutate(
     tier = dplyr::coalesce(tier, factor("No estimate", names(pal_tiers)))

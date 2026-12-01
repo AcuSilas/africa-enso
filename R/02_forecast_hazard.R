@@ -186,32 +186,15 @@ cli::cli_alert_info(
 
 cli::cli_h2("Hazard map")
 
-z_breaks <- c(-Inf, -1, -0.5, -0.25, 0.25, 0.5, 1, Inf)
-
-z_labels <- c(
-  "Much drier", "Drier", "Slightly drier", "Near normal",
-  "Slightly wetter", "Wetter", "Much wetter"
-)
-
+# z_breaks, z_labels, pal_z and hazard_class() come from 00_setup.R, so
+# this map and the ones in 09 and 17 classify the forecast alike
 map_data <- units |>
-  sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
-  suppressWarnings() |>
+  simplify_for_map() |>
   dplyr::left_join(
     dplyr::select(hazard, unit_id, z_season, confidence),
     by = "unit_id"
   ) |>
-  dplyr::mutate(
-    z_class = as.character(cut(z_season, z_breaks, labels = z_labels)),
-    z_class = dplyr::case_when(
-      is.na(z_class) ~ "Dry season or no data",
-      confidence == "Low" ~ "Low confidence",
-      TRUE ~ z_class
-    ),
-    z_class = factor(
-      z_class,
-      c(z_labels, "Low confidence", "Dry season or no data")
-    )
-  )
+  dplyr::mutate(z_class = hazard_class(z_season, confidence))
 
 p <- ggplot2::ggplot(map_data) +
   ggplot2::geom_sf(
@@ -225,11 +208,7 @@ p <- ggplot2::ggplot(map_data) +
     colour = ahadi[["grey_text"]],
     linewidth = 0.2
   ) +
-  ggplot2::scale_fill_manual(
-    values = c(pal_dry_wet, ahadi[["grey"]], "white"),
-    drop = FALSE,
-    name = NULL
-  ) +
+  ggplot2::scale_fill_manual(values = pal_z, drop = TRUE, name = NULL) +
   ggplot2::guides(
     fill = ggplot2::guide_legend(
       nrow = 3,
@@ -237,17 +216,17 @@ p <- ggplot2::ggplot(map_data) +
     )
   ) +
   ggplot2::labs(
-    title = "Forecast rainfall anomaly scaled to each district's normal",
+    title = "Forecast rainfall anomaly by district",
     subtitle = paste0(
       "C3S ", n_centres, "-centre mean, ",
       format(min(target_dates), "%b %Y"), " to ",
       format(max(target_dates), "%b %Y"),
       ", in SD of ", min(clim_years), "\u2013", max(clim_years), " CHIRPS"
-    ),
-    caption = paste(
-      "Low confidence: centres split, small anomaly, or opposite to the",
-      "observed El Ni\u00f1o response."
     )
+    # caption = paste(
+    #   "Low confidence: centres split, small anomaly, or opposite to the",
+    #   "observed El Ni\u00f1o response."
+    # )
   ) +
   map_theme
 

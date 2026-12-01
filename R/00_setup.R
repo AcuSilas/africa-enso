@@ -30,10 +30,6 @@ clim_years <- 1993:2016
 # years used to estimate teleconnections
 tele_years <- 1981:2025
 
-# CHIRPS 0.05 degree cells are averaged to 0.25 degrees (factor 5) before
-# extraction: teleconnections are large-scale and run time drops ~25-fold
-chirps_agg <- 5
-
 # months with less mean rainfall than this (mm) count as dry: no
 # standardised anomaly and no rainfall teleconnection
 dry_mm <- 10
@@ -68,6 +64,11 @@ min_surveys_country <- 30
 pfpr_dataset_id <- "Malaria__202608_Global_Pf_Parasite_Rate"
 
 pfpr_year <- 2025
+
+# 03a skips DHS files your project was not approved for on earlier runs (it
+# lists them in dhs_cache/unavailable.csv); set TRUE once DHS approves more
+# countries, so it tries them again
+dhs_recheck_unavailable <- FALSE
 
 # survey points: minimum examined (DHS clusters are small by design), and
 # at most this many months of fieldwork
@@ -137,6 +138,11 @@ paths <- list(
   figures = file.path(burden_dir, "figures")
 )
 
+# folder holding the CHIRPS v3.0 monthly tifs downloaded with
+# sntutils::download_chirps(version = "3.0"); point it at your own download
+# folder, e.g. here::here("data", "chirps_v3")
+chirps_dir <- paths$chirps
+
 for (d in c(paths[c("climate", "chirps", "tables", "figures")],
   dirname(paths$pr_surveys))) {
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
@@ -167,6 +173,65 @@ pal_dry_wet <- c(
   "#AA9B33", "#CDC07A", "#E8E1BC", "#F2F2F3", "#AADEE9", "#5EAADD", "#0F2333"
 )
 
+# the rainfall anomaly classes every hazard map in this pipeline shares.
+# 02 maps the season mean, 09 and 17 the largest forecast month, and those
+# are genuinely different fields; but the cut-points, the labels, the
+# palette and the rule for what is not shown have to be the same in all of
+# them, or two maps of the same forecast read differently for a reason the
+# audience cannot see. they lived in three copies until they drifted
+z_breaks <- c(-Inf, -1, -0.5, -0.25, 0.25, 0.5, 1, Inf)
+
+z_labels <- c(
+  "Much drier", "Drier", "Slightly drier", "Near normal",
+  "Slightly wetter", "Wetter", "Much wetter"
+)
+
+pal_z <- stats::setNames(
+  c(pal_dry_wet, ahadi[["grey"]], "#FFFFFF"),
+  c(z_labels, "Low confidence", "Dry season or no estimate")
+)
+
+# a district is coloured only where the forecast is worth reading. pass
+# the confidence column to grey out the districts that do not clear it;
+# leave it out for a diagnostic that is meant to show the raw field
+#
+# near normal beats Low confidence, and that ordering matters. both
+# confidence rules require |z| of at least 0.25 to reach Medium, which is
+# exactly the near-normal band, so every near-normal district was being
+# greyed as "we cannot tell" when what the forecast says is "not much
+# happens here". those are different claims, and the second is the one
+# the model is making. grey is left for districts whose signal is large
+# enough to act on but whose centres disagree or whose skill is too low
+hazard_class <- function(z, confidence = NULL) {
+  cls <- as.character(cut(z, z_breaks, labels = z_labels))
+
+  cls <- if (is.null(confidence)) {
+    dplyr::coalesce(cls, "Dry season or no estimate")
+  } else {
+    dplyr::case_when(
+      is.na(cls) ~ "Dry season or no estimate",
+      confidence %in% c("Outside the rainfall season", NA) ~
+        "Dry season or no estimate",
+      cls == "Near normal" ~ "Near normal",
+      confidence == "Low" ~ "Low confidence",
+      TRUE ~ cls
+    )
+  }
+
+  factor(cls, names(pal_z))
+}
+
+# vector groups, shared by the thermal curves in 07 and the rainfall
+# against thermal suitability quadrant in 16
+pal_vectors <- c(
+  "An. gambiae / coluzzii" = "#0F2333",
+  "An. arabiensis" = "#FFC225",
+  "An. funestus group" = "#5EAADD",
+  "An. nili / moucheti" = "#B3CB72",
+  "An. melas / merus" = "#628DA5",
+  "No records nearby" = "#8C9096"
+)
+
 pal_tiers <- c(
   "Surge response" = "#0F2333",
   "Epidemic watch" = "#FFC225",
@@ -180,19 +245,22 @@ pal_tiers <- c(
 # Helpers ----------------------------------------------------------------------
 ## ---------------------------------------------------------------------------##
 
-# downloads under a temporary name, renamed only once complete
+# downloads under a temporary name, renamed only once complete; on failure
+# returns FALSE with the error message in attr(, "msg")
 safe_download <- function(url, dest) {
   part <- paste0(dest, ".part")
 
-  ok <- tryCatch(
-    utils::download.file(url, part, mode = "wb", quiet = TRUE) == 0,
-    error = function(e) FALSE,
-    warning = function(w) FALSE
+  res <- tryCatch(
+    utils::download.file(url, part, mode = "wb", quiet = TRUE),
+    error = function(e) conditionMessage(e),
+    warning = function(w) conditionMessage(w)
   )
+
+  ok <- is.numeric(res) && res == 0
 
   if (ok) file.rename(part, dest) else unlink(part)
 
-  ok
+  structure(ok, msg = if (ok) NULL else as.character(res))
 }
 
 # polygon layer with a character unit_id column (and adm0)
@@ -255,6 +323,32 @@ read_roni <- function() {
   out
 }
 
+# one status line: items done of total, time elapsed and a simple estimate
+# of time left at the pace so far
+progress_line <- function(label, done, total, t0) {
+  elapsed <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+
+  left <- if (done > 0) elapsed / done * (total - done) else NA_real_
+
+  fmt <- function(x) {
+    if (is.na(x)) return("?")
+
+    if (x < 60) return(sprintf("%.0fs", x))
+
+    if (x < 3600) return(sprintf("%.0fm", x / 60))
+
+    sprintf("%.1fh", x / 3600)
+  }
+
+  # built as one string: cli keeps line breaks inside messages
+  msg <- sprintf(
+    "%s: %d/%d (%d%%), %s elapsed, ~%s left",
+    label, done, total, round(100 * done / total), fmt(elapsed), fmt(left)
+  )
+
+  cli::cli_alert_success(msg)
+}
+
 # number of days in each month of a first-of-month date vector
 days_in_month <- function(d) {
   next_month <- as.Date(format(d + 31, "%Y-%m-01"))
@@ -305,6 +399,10 @@ read_table <- function(name) {
 
   as_chr <- intersect(c("unit_id", "adm0", "event"), header)
 
+  # every row is used to guess the remaining columns. a column empty for
+  # its first thousand rows, which happens whenever a series starts later
+  # than the table does, is otherwise typed as logical and all of its real
+  # values are dropped, with a parsing note rather than an error
   readr::read_csv(
     f,
     col_types = do.call(
@@ -314,6 +412,7 @@ read_table <- function(name) {
         list(.default = "?")
       )
     ),
+    guess_max = Inf,
     show_col_types = FALSE
   )
 }
@@ -352,8 +451,10 @@ save_fig <- function(p, name, width, height) {
   cli::cli_alert_success("Saved {.file {name}}")
 }
 
-# country outlines for maps
-country_lines <- function(units) {
+# map-ready polygons: planar geometry (s2 off), repaired, simplified. as in
+# africa_enso_vs_pfpr_adm2.R; with s2 on, geoBoundaries polygons that hold
+# duplicate vertices stop sf::st_simplify()
+simplify_for_map <- function(units) {
   use_s2 <- sf::sf_use_s2()
 
   suppressMessages(sf::sf_use_s2(FALSE))
@@ -361,7 +462,43 @@ country_lines <- function(units) {
   on.exit(suppressMessages(sf::sf_use_s2(use_s2)))
 
   units |>
+    sf::st_make_valid() |>
+    sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
+    suppressWarnings() |>
+    suppressMessages()
+}
+
+# country outlines for maps, dissolved from full-detail districts (as in
+# africa_enso_vs_pfpr_adm2.R) and simplified afterwards. gaps between
+# district polygons survive the dissolve as small holes, which draw as stray
+# dashes inside countries, so only each polygon's outer ring is kept
+country_lines <- function(units) {
+  use_s2 <- sf::sf_use_s2()
+
+  suppressMessages(sf::sf_use_s2(FALSE))
+
+  on.exit(suppressMessages(sf::sf_use_s2(use_s2)))
+
+  outer_ring <- function(g) {
+    if (inherits(g, "POLYGON")) return(sf::st_polygon(g[1]))
+
+    sf::st_multipolygon(lapply(g, function(p) p[1]))
+  }
+
+  out <- units |>
+    sf::st_make_valid() |>
     dplyr::group_by(adm0) |>
     dplyr::summarise(.groups = "drop") |>
-    suppressMessages()
+    sf::st_collection_extract("POLYGON") |>
+    suppressMessages() |>
+    suppressWarnings()
+
+  sf::st_geometry(out) <- sf::st_sfc(
+    lapply(sf::st_geometry(out), outer_ring),
+    crs = sf::st_crs(out)
+  )
+
+  out |>
+    sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
+    suppressWarnings()
 }

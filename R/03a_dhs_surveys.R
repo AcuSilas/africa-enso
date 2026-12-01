@@ -8,6 +8,7 @@ source(here::here("R", "00_setup.R"))
 # member (PR) and GPS (GE) datasets of the surveys you want. put DHS_EMAIL,
 # DHS_PROJECT and RDHS_USER_PASS (your DHS password) in .Renviron, which is
 # git-ignored, and run from the project root; rdhs writes rdhs.json there.
+# files already in the rdhs cache are used without logging in
 #
 # inputs : DHS API (Sub-Saharan surveys with malaria RDT or microscopy),
 #          PR datasets (hv001 cluster, hv006-hv008 interview date, hc1 and
@@ -57,8 +58,16 @@ process_survey <- function(survey_id, country_code, iso3, pr_path, ge_path) {
 
   names(pr) <- tolower(names(pr))
 
+  # rdhs returns haven_labelled columns (codes with value labels), which
+  # haven won't turn into integers directly; the labels are dropped first
   pick <- function(v) {
-    if (v %in% names(pr)) as.integer(pr[[v]]) else rep(NA_integer_, nrow(pr))
+    if (!v %in% names(pr)) return(rep(NA_integer_, nrow(pr)))
+
+    x <- pr[[v]]
+
+    if (is.factor(x)) x <- as.character(x)
+
+    suppressWarnings(as.integer(as.numeric(unclass(x))))
   }
 
   d <- data.frame(
@@ -191,32 +200,27 @@ check_dhs_login <- function() {
 # Find and download surveys (rdhs) ---------------------------------------------
 ## ---------------------------------------------------------------------------##
 
-# Sub-Saharan surveys with malaria microscopy (90) or RDT (89), their PR and
-# GE files, downloaded to the rdhs cache. files your project is not approved
-# for come back without a path and are skipped
-download_dhs <- function() {
-  # rdhs reads the password from RDHS_USER_PASS and only falls back to its
-  # getPass prompt when that is unset; the prompt fails in VS Code and when
-  # the R library path has a space, so it is never used here
-  if (!nzchar(Sys.getenv("RDHS_USER_PASS"))) {
-    cli::cli_abort(c(
-      "Add RDHS_USER_PASS (your DHS password) to .Renviron and restart R",
-      "i" = "Quote it if it has spaces or #; .Renviron is git-ignored"
-    ))
-  }
-
-  rdhs::set_rdhs_config(
-    email = Sys.getenv("DHS_EMAIL"),
-    project = Sys.getenv("DHS_PROJECT"),
-    config_path = "rdhs.json",
-    cache_path = paths$dhs_cache,
-    global = FALSE,
-    timeout = 300,
-    password_prompt = FALSE
+# dataset files already in the rdhs cache (rdhs keeps each download in
+# <cache>/datasets/ under the dataset name, e.g. KEPR7AFL.rds, KEGE7AFL.zip)
+local_dhs_files <- function() {
+  f <- list.files(
+    paths$dhs_cache, "\\.(rds|zip)$",
+    recursive = TRUE, full.names = TRUE, ignore.case = TRUE
   )
 
-  check_dhs_login()
+  data.frame(
+    file_key = toupper(tools::file_path_sans_ext(basename(f))),
+    ext = tolower(tools::file_ext(f)),
+    path = f
+  )
+}
 
+# Sub-Saharan surveys with malaria microscopy (90) or RDT (89), and their PR
+# and GE files. the survey list comes from the public DHS API (no login);
+# files already on disk are used as they are, files your project was not
+# approved for on an earlier run are skipped (unless dhs_recheck_unavailable
+# is TRUE), and only the rest are downloaded, after logging in
+download_dhs <- function() {
   surveys <- lapply(c(89, 90), function(id) {
     rdhs::dhs_surveys(surveyCharacteristicIds = id, surveyYearStart = 2000)
   }) |>
@@ -243,50 +247,113 @@ download_dhs <- function() {
     dplyr::filter(kind %in% c("PR", "GE")) |>
     dplyr::distinct(FileName, .keep_all = TRUE)
 
-  fetch <- function(files, option) {
-    # clear_cache refreshes rdhs's list of datasets your project may
-    # download, so newly approved countries are picked up; files already
-    # downloaded stay cached
-    got <- rdhs::get_datasets(
-      files,
-      download_option = option,
-      clear_cache = TRUE
-    )
+  # what is already on disk: parsed .rds for PR, .zip for GE
+  local <- local_dhs_files()
 
-    out <- vapply(got, function(p) {
-      ok <- is.character(p) && length(p) == 1 && file.exists(p)
+  want <- paste(sets$file_key, ifelse(sets$kind == "PR", "rds", "zip"))
 
-      if (ok) p else NA_character_
-    }, character(1))
+  sets$path <- local$path[match(want, paste(local$file_key, local$ext))]
 
-    stats::setNames(out, toupper(names(got)))
+  unavailable_file <- file.path(paths$dhs_cache, "unavailable.csv")
+
+  skip <- if (file.exists(unavailable_file) && !dhs_recheck_unavailable) {
+    readr::read_csv(unavailable_file, col_types = "c")$file_key
+  } else {
+    character()
   }
 
-  pr_paths <- fetch(sets$FileName[sets$kind == "PR"], "rds")
+  to_fetch <- sets[is.na(sets$path) & !sets$file_key %in% skip, ]
 
-  ge_paths <- fetch(sets$FileName[sets$kind == "GE"], "zip")
+  cli::cli_alert_info(paste0(
+    sum(!is.na(sets$path)), " of ", nrow(sets), " survey files already on ",
+    "disk; ", sum(is.na(sets$path) & sets$file_key %in% skip),
+    " not approved on earlier runs (skipped); ", nrow(to_fetch),
+    " to download"
+  ))
+
+  has_login <- nzchar(Sys.getenv("DHS_EMAIL")) &&
+    nzchar(Sys.getenv("DHS_PROJECT")) && nzchar(Sys.getenv("RDHS_USER_PASS"))
+
+  # without a login, carry on with what is on disk
+  if (nrow(to_fetch) > 0 && !has_login) {
+    cli::cli_alert_warning(paste0(
+      nrow(to_fetch), " files need a DHS login: add DHS_EMAIL, DHS_PROJECT ",
+      "and RDHS_USER_PASS to .Renviron. Using the files on disk"
+    ))
+
+    to_fetch <- to_fetch[0, ]
+  }
+
+  if (nrow(to_fetch) > 0) {
+    rdhs::set_rdhs_config(
+      email = Sys.getenv("DHS_EMAIL"),
+      project = Sys.getenv("DHS_PROJECT"),
+      config_path = "rdhs.json",
+      cache_path = paths$dhs_cache,
+      global = FALSE,
+      timeout = 300,
+      password_prompt = FALSE
+    )
+
+    check_dhs_login()
+
+    fetch <- function(files, option) {
+      if (length(files) == 0) return(character())
+
+      # clear_cache refreshes rdhs's list of datasets your project may
+      # download, so newly approved countries are picked up
+      got <- rdhs::get_datasets(
+        files,
+        download_option = option,
+        clear_cache = TRUE
+      )
+
+      out <- vapply(got, function(p) {
+        ok <- is.character(p) && length(p) == 1 && file.exists(p)
+
+        if (ok) p else NA_character_
+      }, character(1))
+
+      stats::setNames(out, toupper(names(got)))
+    }
+
+    got <- c(
+      fetch(to_fetch$FileName[to_fetch$kind == "PR"], "rds"),
+      fetch(to_fetch$FileName[to_fetch$kind == "GE"], "zip")
+    )
+
+    fill <- is.na(sets$path)
+
+    sets$path[fill] <- got[sets$file_key[fill]]
+
+    # remember what the project may not download, so later runs skip it
+    still_missing <- to_fetch$file_key[is.na(got[to_fetch$file_key])]
+
+    readr::write_csv(
+      data.frame(file_key = sort(unique(c(skip, still_missing)))),
+      unavailable_file
+    )
+  } else {
+    cli::cli_alert_success("Nothing to download; DHS login skipped")
+  }
 
   countries <- rdhs::dhs_countries() |>
     as.data.frame() |>
     dplyr::select(dplyr::any_of(c("DHS_CountryCode", "ISO3_CountryCode")))
 
-  file_for <- function(kind, paths_found) {
-    s <- sets[sets$kind == kind, c("SurveyId", "file_key")]
-
-    s$path <- paths_found[s$file_key]
-
-    s[!is.na(s$path), c("SurveyId", "path")] |>
+  file_for <- function(kind) {
+    sets[sets$kind == kind & !is.na(sets$path), c("SurveyId", "path")] |>
       dplyr::distinct(SurveyId, .keep_all = TRUE)
   }
 
   surveys |>
     dplyr::select(SurveyId, DHS_CountryCode) |>
     dplyr::inner_join(
-      dplyr::rename(file_for("PR", pr_paths), pr_path = path),
+      dplyr::rename(file_for("PR"), pr_path = path),
       by = "SurveyId"
     ) |>
     dplyr::inner_join(
-      dplyr::rename(file_for("GE", ge_paths), ge_path = path),
+      dplyr::rename(file_for("GE"), ge_path = path),
       by = "SurveyId"
     ) |>
     dplyr::left_join(countries, by = "DHS_CountryCode") |>
@@ -309,22 +376,12 @@ download_dhs <- function() {
 
 manifest_file <- file.path(paths$dhs_cache, "manifest.csv")
 
-has_login <- nzchar(Sys.getenv("DHS_EMAIL")) &&
-  nzchar(Sys.getenv("DHS_PROJECT"))
-
 manifest <- if (test_mode) {
   readr::read_csv(manifest_file, col_types = "ccccc")
-} else if (has_login) {
+} else {
   dir.create(paths$dhs_cache, recursive = TRUE, showWarnings = FALSE)
 
   download_dhs()
-} else {
-  cli::cli_alert_warning(
-    "DHS_EMAIL and DHS_PROJECT not set: skipping DHS/MIS (03b uses MAP's
-    open surveys only)"
-  )
-
-  NULL
 }
 
 if (!is.null(manifest)) {

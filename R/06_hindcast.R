@@ -130,7 +130,7 @@ p <- hindcast |>
   ggplot2::scale_x_log10() +
   ggplot2::scale_y_log10() +
   ggplot2::labs(
-    title = "Predicted vs observed prevalence change, held-out El Ni\u00f1o",
+    title = "Predicted against observed prevalence change",
     subtitle = paste(
       "Per district, Nov to Jun after onset; response refitted without",
       "the held-out event"

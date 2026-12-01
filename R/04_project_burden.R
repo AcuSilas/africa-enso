@@ -440,8 +440,7 @@ rel_labels <- c(
 )
 
 map_data <- units |>
-  sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
-  suppressWarnings() |>
+  simplify_for_map() |>
   dplyr::left_join(
     dplyr::select(projection, unit_id, excess_rel),
     by = "unit_id"
@@ -455,7 +454,7 @@ p <- ggplot2::ggplot(map_data) +
     show.legend = TRUE
   ) +
   ggplot2::geom_sf(
-    data = country_lines(map_data),
+    data = country_lines(read_units(paths$units, "adm2_id")),
     fill = NA,
     colour = ahadi[["grey_text"]],
     linewidth = 0.2

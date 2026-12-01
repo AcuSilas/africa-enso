@@ -450,17 +450,20 @@ p <- ggplot2::ggplot(forest, ggplot2::aes(pct, row, colour = direction)) +
     name = NULL
   ) +
   ggplot2::labs(
-    title = "Prevalence change for a 1 SD El Ni\u00f1o rainfall anomaly",
+    title = "Prevalence change per standard deviation of rainfall anomaly",
     subtitle = paste0(
-      "Sustained over lags 0-", max_lag, " months; 95% CI; ",
-      format(nrow(surveys), big.mark = ","), " surveys. ",
-      "Placebo (future shocks) p = ", signif(leads_p, 2)
+      "Sustained across lags 0 to ", max_lag, " months, ",
+      format(nrow(surveys), big.mark = ","), " surveys"
+    ),
+    caption = paste0(
+      "Bars are 95% intervals. Placebo test on future shocks: p = ",
+      signif(leads_p, 2), "."
     ),
     x = "Change in Parasite Prevalence (%)",
     y = NULL
   ) +
   plot_theme
 
-save_fig(p, "response_cumulative.png", 8, 4.5)
+save_fig(p, "response_cumulative.png", 9.5, 4.8)
 
 cli::cli_h1("03 complete")

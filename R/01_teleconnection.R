@@ -4,8 +4,9 @@ cli::cli_h1("01 ENSO rainfall teleconnections by unit")
 
 source(here::here("R", "00_setup.R"))
 
-# inputs : CHIRPS v2.0 Africa monthly rainfall, CPC RONI, the Africa ADM2
-#          layer
+# inputs : CHIRPS v3.0 Africa monthly tifs (sntutils::download_chirps), CPC
+#          RONI, the Africa ADM2 layer; districts summarised with
+#          sntutils::process_raster_collection
 # outputs: rain_<set>.csv  monthly rainfall, climatology and anomaly z
 #          tele_<set>.csv  rainfall change in SD per 1 degree C of RONI, per
 #                          unit and calendar month (b), smoothed over
@@ -18,9 +19,25 @@ source(here::here("R", "00_setup.R"))
 
 cli::cli_h2("CHIRPS monthly rainfall")
 
-chirps_url <- paste0(
-  "https://data.chc.ucsb.edu/products/CHIRPS-2.0/africa_monthly/tifs/"
+unit_sets <- list(africa = read_units(paths$units, "adm2_id"))
+
+# CHIRPS v3.0 Africa monthly tifs in chirps_dir (set in 00_setup.R), named
+# as sntutils::download_chirps(version = "3.0") saves them
+# (africa_monthly_chirps-v3.0.YYYY.MM.tif). files without the prefix, or
+# with underscores for dots, are recognised too
+chirps_regex <- paste0(
+  "^(africa_monthly_)?chirps-v3[._]0[._]([0-9]{4})[._]([0-9]{2})\\.tif$"
 )
+
+chirps_months <- function() {
+  f <- list.files(chirps_dir, chirps_regex)
+
+  unique(as.Date(sprintf(
+    "%s-%s-01",
+    sub(chirps_regex, "\\2", f),
+    sub(chirps_regex, "\\3", f)
+  )))
+}
 
 months_all <- seq(
   as.Date(sprintf("%d-01-01", min(tele_years))),
@@ -28,32 +45,50 @@ months_all <- seq(
   by = "month"
 )
 
-chirps_file <- function(d) {
-  file.path(paths$chirps, sprintf("chirps-v2.0.%s.tif.gz", format(d, "%Y.%m")))
-}
+missing <- months_all[!months_all %in% chirps_months()]
 
-missing <- months_all[!file.exists(chirps_file(months_all))]
+n_found <- length(months_all) - length(missing)
 
+cli::cli_alert_info(paste0(
+  n_found, " of ", length(months_all), " CHIRPS months found in ", chirps_dir
+))
+
+# only months not on disk are fetched, with the same sntutils function
 if (length(missing) > 0 && !test_mode) {
-  cli::cli_alert_info(
-    "Downloading {length(missing)} CHIRPS month{?s} (~3 MB each)"
-  )
-
-  for (i in seq_along(missing)) {
-    safe_download(
-      paste0(chirps_url, basename(chirps_file(missing[i]))),
-      chirps_file(missing[i])
+  if (!"version" %in% names(formals(sntutils::download_chirps))) {
+    cli::cli_abort(
+      "This sntutils has no CHIRPS v3 option; install the patched
+      download_chirps() with the version argument"
     )
   }
+
+  sntutils::download_chirps(
+    dataset = "africa_monthly",
+    start = format(min(missing), "%Y-%m"),
+    end = format(max(missing), "%Y-%m"),
+    out_dir = chirps_dir,
+    version = "3.0",
+    max_workers = 3
+  )
 }
 
-available <- months_all[file.exists(chirps_file(months_all))]
+chirps_pattern <- function(yr) {
+  sprintf("^(africa_monthly_)?chirps-v3[._]0[._]%d[._][0-9]{2}\\.tif$", yr)
+}
 
-if (length(available) < length(months_all)) {
-  cli::cli_alert_warning(
-    "{length(months_all) - length(available)} CHIRPS month{?s} unavailable;
-    they are left out"
-  )
+found <- chirps_months()
+
+chirps_years <- tele_years[tele_years %in% as.integer(format(found, "%Y"))]
+
+if (length(chirps_years) == 0) {
+  cli::cli_abort("No CHIRPS v3.0 months in {.path {chirps_dir}}")
+}
+
+if (sum(months_all %in% found) < length(months_all)) {
+  cli::cli_alert_warning(paste0(
+    length(months_all) - sum(months_all %in% found),
+    " CHIRPS months still missing; they are left out"
+  ))
 }
 
 ## ---------------------------------------------------------------------------##
@@ -62,9 +97,10 @@ if (length(available) < length(months_all)) {
 
 cli::cli_h2("Rainfall per unit")
 
-unit_sets <- list(africa = read_units(paths$units, "adm2_id"))
-
-# one year at a time keeps memory flat; each year is cached
+# sntutils::process_raster_collection gives the area-weighted mean per unit
+# for each month. it works at full 0.05 degree resolution and keeps nothing
+# between runs, so it is called one year at a time and each year is cached:
+# the first pass is slow, an interrupted one resumes where it stopped
 extract_year <- function(units, set, yr) {
   f <- file.path(paths$climate, sprintf("chirps_%s_%d.csv", set, yr))
 
@@ -72,26 +108,24 @@ extract_year <- function(units, set, yr) {
     return(readr::read_csv(f, col_types = "cDd", progress = FALSE))
   }
 
-  d <- available[as.integer(format(available, "%Y")) == yr]
-
-  if (length(d) == 0) return(NULL)
-
-  r <- terra::rast(paste0("/vsigzip/", chirps_file(d))) |>
-    terra::classify(cbind(-Inf, -1, NA))
-
-  names(r) <- format(d, "m%Y_%m")
-
-  if (chirps_agg > 1) {
-    r <- terra::aggregate(r, fact = chirps_agg, fun = "mean", na.rm = TRUE)
-  }
-
-  v <- exactextractr::exact_extract(r, units, "mean", progress = FALSE)
-
-  out <- data.frame(
-    unit_id = rep(units$unit_id, times = length(d)),
-    date = rep(d, each = nrow(units)),
-    rain_mm = unlist(v, use.names = FALSE)
-  )
+  out <- sntutils::process_raster_collection(
+    directory = chirps_dir,
+    shapefile = dplyr::select(units, unit_id),
+    id_cols = "unit_id",
+    pattern = chirps_pattern(yr),
+    aggregations = "mean"
+  ) |>
+    sf::st_drop_geometry() |>
+    dplyr::transmute(
+      unit_id = as.character(unit_id),
+      date = as.Date(
+        sprintf("%d-%02d-01", as.integer(year), as.integer(month))
+      ),
+      rain_mm = mean
+    ) |>
+    # a month present under two names (e.g. with and without the prefix)
+    # holds identical values; keep one
+    dplyr::distinct(unit_id, date, .keep_all = TRUE)
 
   readr::write_csv(out, f)
 
@@ -212,10 +246,18 @@ target_months <- as.integer(format(target_dates, "%m"))
 for (set in names(unit_sets)) {
   cli::cli_alert_info("Unit set {.val {set}}: {nrow(unit_sets[[set]])} units")
 
-  rain <- lapply(
-    sort(unique(as.integer(format(available, "%Y")))),
-    function(yr) extract_year(unit_sets[[set]], set, yr)
-  ) |>
+  t1 <- Sys.time()
+
+  rain <- lapply(seq_along(chirps_years), function(k) {
+    out <- extract_year(unit_sets[[set]], set, chirps_years[k])
+
+    progress_line(
+      sprintf("Rainfall per district, %d", chirps_years[k]),
+      k, length(chirps_years), t1
+    )
+
+    out
+  }) |>
     dplyr::bind_rows() |>
     standardise()
 
@@ -254,8 +296,7 @@ tele_labels <- c(
 )
 
 map_data <- unit_sets$africa |>
-  sf::st_simplify(preserveTopology = TRUE, dTolerance = 0.01) |>
-  suppressWarnings() |>
+  simplify_for_map() |>
   dplyr::left_join(
     read_table("tele_season_africa.csv"),
     by = "unit_id"
@@ -295,7 +336,7 @@ p <- ggplot2::ggplot(map_data) +
     )
   ) +
   ggplot2::labs(
-    title = "Where El Ni\u00f1o shifts rainfall during the forecast months",
+    title = "Rainfall shifts caused by El Ni\u00f1o during the forecast months",
     subtitle = paste0(
       "CHIRPS ", min(tele_years), "\u2013", max(tele_years),
       " regressed on RONI, mean of ",
